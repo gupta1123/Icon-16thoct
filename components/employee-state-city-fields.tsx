@@ -13,6 +13,11 @@ interface Props {
   cityError?: string;
 }
 
+function getResidentialStateKey(state: string): string {
+  const key = state.trim().toLowerCase();
+  return key === 'mp' ? 'madhya pradesh' : key;
+}
+
 /** Residential location fields shared by employee creation and editing. */
 export function EmployeeStateCityFields({ state: stateProp, city, onChange, stateError, cityError }: Props) {
   const [states, setStates] = useState<StateDto[]>([]);
@@ -42,8 +47,8 @@ export function EmployeeStateCityFields({ state: stateProp, city, onChange, stat
     return stateProp && !names.some(name => name.toLowerCase() === stateProp.toLowerCase()) ? [stateProp, ...names] : names;
   }, [states, stateProp]);
   const selectedState = stateOptions.find(name => name.toLowerCase() === stateProp.toLowerCase()) ?? stateProp;
-  const queryState = selectedState.trim().toUpperCase() === 'MP' ? 'Madhya Pradesh' : selectedState.trim();
-  const stateId = states.find(item => item.stateName.toLowerCase() === queryState.toLowerCase())?.id;
+  const stateKey = getResidentialStateKey(selectedState);
+  const stateId = states.find(item => item.stateName.toLowerCase() === stateKey)?.id;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -86,11 +91,13 @@ export function EmployeeStateCityFields({ state: stateProp, city, onChange, stat
           onSelect={option => {
             const value = option?.value;
             if (!value || value.toLowerCase() === stateProp.toLowerCase()) return;
-            setCityResult(null);
-            setCitiesError(false);
-            setUnavailableCity('');
+            if (getResidentialStateKey(value) !== stateKey) {
+              setCityResult(null);
+              setCitiesError(false);
+              setUnavailableCity('');
+              onChange('city', '');
+            }
             onChange('state', value);
-            onChange('city', '');
           }}
           placeholder="Select state"
           searchPlaceholder="Search states"
@@ -113,7 +120,7 @@ export function EmployeeStateCityFields({ state: stateProp, city, onChange, stat
           options={cityOptions.map(name => ({ value: name, label: name }))}
           value={selectedCity || undefined}
           onSelect={option => { setUnavailableCity(''); onChange('city', option?.value ?? ''); }}
-          placeholder={queryState ? 'Select residential city' : 'Select state first'}
+          placeholder={stateKey ? 'Select residential city' : 'Select state first'}
           searchPlaceholder="Search cities"
           noResultsMessage="No matching city"
           emptyMessage={citiesError ? 'Could not load cities' : 'No cities found for this state'}
