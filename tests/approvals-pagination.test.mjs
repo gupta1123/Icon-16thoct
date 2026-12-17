@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { API } from '../lib/api.ts';
+import { getUpcomingLeaveStartDate } from '../lib/approval-dates.ts';
 
 test('approval filters use the requested paginated endpoint and parameters', async t => {
   t.mock.method(console, 'log', () => {});
@@ -30,4 +31,33 @@ test('approvals page wires server pagination, date range validation and stale-re
   assert.match(page, /requestSequence/);
   assert.match(page, /DateRangeError/);
   assert.match(page, /Page \{currentPage \+ 1\} of \{totalPages\}/);
+});
+
+test('upcoming leave starts tomorrow at the India date boundary', () => {
+  assert.equal(getUpcomingLeaveStartDate(new Date('2026-12-17T18:29:59Z')), '2026-12-18');
+  assert.equal(getUpcomingLeaveStartDate(new Date('2026-12-17T18:30:00Z')), '2026-12-19');
+  assert.equal(getUpcomingLeaveStartDate(new Date('2026-12-31T12:00:00Z')), '2027-01-01');
+});
+
+test('upcoming leave uses the log date filter and attendance uses its own request type', async t => {
+  t.mock.method(console, 'log', () => {});
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(
+    JSON.stringify({ content: [], totalPages: 0, totalElements: 0 }),
+    { headers: { 'Content-Type': 'application/json' } },
+  ));
+  const api = new API();
+  const leave = { requestType: 'LEAVE', logDateFrom: '2026-12-18' };
+  await api.getAttendanceRequestsByFiltersPaginated(leave, 0, 20);
+  await api.getAttendanceRequestsByFiltersPaginated({ ...leave, status: 'pending' }, 1, 20);
+  await api.getAttendanceRequestsByFiltersPaginated({ requestType: 'ATTENDANCE' }, 0, 20);
+  const [upcoming, pending, attendance] = fetch.mock.calls.map(call => new URL(call.arguments[0]).searchParams);
+  assert.equal(upcoming.get('requestType'), 'LEAVE');
+  assert.equal(upcoming.get('logDateFrom'), '2026-12-18');
+  assert.equal(upcoming.has('startDate'), false);
+  assert.equal(upcoming.has('status'), false);
+  assert.equal(pending.get('logDateFrom'), '2026-12-18');
+  assert.equal(pending.get('status'), 'pending');
+  assert.equal(pending.get('page'), '1');
+  assert.equal(attendance.get('requestType'), 'ATTENDANCE');
+  assert.equal(attendance.has('logDateFrom'), false);
 });

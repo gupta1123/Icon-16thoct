@@ -16,7 +16,8 @@ import {
     Filter
 } from 'lucide-react';
 import { useAuth } from '@/components/auth-provider';
-import { apiService, API_BASE_URL, type ApprovalRequest, type AttendanceRequestPageResponse } from '@/lib/api';
+import { apiService, API_BASE_URL, type ApprovalRequest, type ApprovalRequestType } from '@/lib/api';
+import { getUpcomingLeaveStartDate } from '@/lib/approval-dates';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -51,7 +52,9 @@ export default function ApprovalsPage() {
     const [startDate, setStartDate] = useState<Date | undefined>(() => startOfDay(subDays(new Date(), 6)));
     const [endDate, setEndDate] = useState<Date | undefined>(() => startOfDay(new Date()));
     const [eligibleEmployees, setEligibleEmployees] = useState<{ id: number; firstName: string; lastName: string; role?: string }[]>([]);
+    const [requestType, setRequestType] = useState<ApprovalRequestType>('ATTENDANCE');
     const [activeTab, setActiveTab] = useState<string>('pending');
+    const [refreshVersion, setRefreshVersion] = useState(0);
     const [approvalType, setApprovalType] = useState<ApprovalTypeState>({});
     const [savingIds, setSavingIds] = useState<number[]>([]);
     const [showFilters, setShowFilters] = useState(false);
@@ -79,7 +82,14 @@ export default function ApprovalsPage() {
     }, [eligibleEmployees, selectedEmployeeId]);
     const formattedStartDate = startDate ? format(startDate, 'yyyy-MM-dd') : undefined;
     const formattedEndDate = endDate ? format(endDate, 'yyyy-MM-dd') : undefined;
-    const dateRangeInvalid = isDateRangeInvalid(startDate, endDate);
+    const isLeave = requestType === 'LEAVE';
+    const dateRangeInvalid = !isLeave && isDateRangeInvalid(startDate, endDate);
+    const logDateFrom = isLeave ? getUpcomingLeaveStartDate() : undefined;
+    const requestFilters = useMemo(() => ({
+        requestType,
+        employeeName: selectedEmployeeName,
+        ...(logDateFrom ? { logDateFrom } : { startDate: formattedStartDate, endDate: formattedEndDate }),
+    }), [requestType, selectedEmployeeName, logDateFrom, formattedStartDate, formattedEndDate]);
 
     // 1. Load Employee Options
     useEffect(() => {
@@ -123,14 +133,9 @@ export default function ApprovalsPage() {
         if (dateRangeInvalid) return;
         
         try {
-            const commonFilters = {
-                startDate: formattedStartDate,
-                endDate: formattedEndDate,
-                employeeName: selectedEmployeeName,
-            };
             const [allRes, pendingRes] = await Promise.allSettled([
-                apiService.getAttendanceRequestsByFiltersPaginated(commonFilters, 0, 1, 'requestDate', 'desc'),
-                apiService.getAttendanceRequestsByFiltersPaginated({ ...commonFilters, status: 'pending' }, 0, 1, 'requestDate', 'desc')
+                apiService.getAttendanceRequestsByFiltersPaginated(requestFilters, 0, 1, 'requestDate', 'desc'),
+                apiService.getAttendanceRequestsByFiltersPaginated({ ...requestFilters, status: 'pending' }, 0, 1, 'requestDate', 'desc')
             ]);
             if (sequence !== statusSequence.current) return;
             setStatusCounts({
@@ -140,7 +145,7 @@ export default function ApprovalsPage() {
         } catch (err) {
             console.error('Failed to fetch status counts:', err);
         }
-    }, [token, dateRangeInvalid, formattedStartDate, formattedEndDate, selectedEmployeeName]);
+    }, [token, dateRangeInvalid, requestFilters]);
 
     // 3. Fetch Requests List
     const fetchRequests = useCallback(async () => {
@@ -157,12 +162,10 @@ export default function ApprovalsPage() {
             else setIsRefreshing(true);
             setError(null);
 
-            const response: AttendanceRequestPageResponse = await apiService.getAttendanceRequestsByFiltersPaginated(
+            const response = await apiService.getAttendanceRequestsByFiltersPaginated(
                 {
+                    ...requestFilters,
                     status: activeTab === 'pending' ? 'pending' : undefined,
-                    startDate: formattedStartDate,
-                    endDate: formattedEndDate,
-                    employeeName: selectedEmployeeName,
                 },
                 currentPage,
                 pageSize,
@@ -171,6 +174,9 @@ export default function ApprovalsPage() {
             );
             if (sequence !== requestSequence.current) return;
             hasLoadedRequests.current = true;
+            if (currentPage >= Math.max(response.totalPages, 1)) {
+                setCurrentPage(Math.max(response.totalPages - 1, 0));
+            }
             setRequests(response.content || []);
             setTotalPages(response.totalPages || 1);
             setTotalElements(response.totalElements || 0);
@@ -182,22 +188,23 @@ export default function ApprovalsPage() {
             setLoading(false);
             setIsRefreshing(false);
         }
-    }, [token, dateRangeInvalid, formattedStartDate, formattedEndDate, selectedEmployeeName, currentPage, pageSize, activeTab]);
+    }, [token, dateRangeInvalid, requestFilters, currentPage, pageSize, activeTab]);
 
     useEffect(() => {
         fetchStatusCounts();
-    }, [fetchStatusCounts]);
+    }, [fetchStatusCounts, refreshVersion]);
 
     useEffect(() => {
         fetchRequests();
-    }, [fetchRequests]);
+    }, [fetchRequests, refreshVersion]);
 
     // 4. Action Handler (Approve / Reject)
     const handleAction = async (id: number, action: 'approved' | 'rejected') => {
         if (!token || savingIds.includes(id)) return;
         
         const currentReq = requests.find(r => r.id === id);
-        const type = approvalType[id] || (currentReq?.requestedStatus as ApprovalTypeValue) || 'full day';
+        if (!currentReq || currentReq.status?.toLowerCase() !== 'pending') return;
+        const type = approvalType[id] || currentReq.requestedStatus || 'full day';
         
         setSavingIds(prev => [...prev, id]);
 
@@ -215,17 +222,17 @@ export default function ApprovalsPage() {
             if (!response.ok) {
                 const failure = await response.json().catch(() => null);
                 const detail = typeof failure?.message === 'string' ? failure.message : '';
-                if (response.status === 404 && /log not found/i.test(detail)) {
+                if (!isLeave && response.status === 404 && /log not found/i.test(detail)) {
                     throw new Error('No attendance log exists for this date. An administrator needs to resolve the missing log before approval.');
                 }
                 throw new Error(`Unable to update request (HTTP ${response.status}).${detail ? ` ${detail}` : ''}`);
             }
 
-            await fetchRequests();
-            await fetchStatusCounts();
+            setRequests(rows => rows.map(row => row.id === id ? { ...row, status: action } : row));
             setError(null);
+            setRefreshVersion(version => version + 1);
         } catch (err) {
-            const message = err instanceof Error ? err.message : 'Unable to update attendance request.';
+            const message = err instanceof Error ? err.message : 'Unable to update request.';
             setError(message);
         } finally {
             setSavingIds(prev => prev.filter(v => v !== id));
@@ -258,11 +265,10 @@ export default function ApprovalsPage() {
             
             if (activeTab === 'pending') {
                 return status === 'pending';
-            } else {
-                return status !== 'pending';
             }
+            return isLeave || status !== 'pending';
         }).sort((a, b) => new Date(b.requestDate || b.logDate).getTime() - new Date(a.requestDate || a.logDate).getTime());
-    }, [requests, activeTab]);
+    }, [requests, activeTab, isLeave]);
 
     const employeeOptions = useMemo<SearchableOption[]>(() => eligibleEmployees.map((emp) => ({
         value: String(emp.id),
@@ -273,7 +279,7 @@ export default function ApprovalsPage() {
     const formatDate = (dateString?: string | null) => {
         if (!dateString) return 'N/A';
         try {
-            return new Date(dateString).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' });
+            return new Date(dateString).toLocaleDateString('en-US', { timeZone: 'Asia/Kolkata', month: 'short', day: '2-digit', year: 'numeric' });
         } catch {
             return dateString;
         }
@@ -283,11 +289,28 @@ export default function ApprovalsPage() {
 
     return (
         <div className="mx-auto w-full max-w-none py-4 space-y-4">
+            <Tabs value={requestType} onValueChange={(value) => {
+                if (value !== 'ATTENDANCE' && value !== 'LEAVE') return;
+                requestSequence.current += 1;
+                statusSequence.current += 1;
+                setRequests([]);
+                setStatusCounts({ pending: 0, total: 0 });
+                setTotalElements(0);
+                setError(null);
+                setCurrentPage(0);
+                setActiveTab('pending');
+                setRequestType(value);
+            }}>
+                <TabsList aria-label="Request type" className="grid w-full grid-cols-2 sm:w-80">
+                    <TabsTrigger value="ATTENDANCE">Attendance</TabsTrigger>
+                    <TabsTrigger value="LEAVE">Upcoming leave</TabsTrigger>
+                </TabsList>
+            </Tabs>
             <Tabs defaultValue="pending" value={activeTab} onValueChange={(val) => { setActiveTab(val); setCurrentPage(0); }} className="space-y-4">
                 <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                    <TabsList className="relative z-10 grid h-9 w-full shrink-0 grid-cols-2 p-1 sm:w-[320px]">
+                    <TabsList aria-label="Request status" className="relative z-10 grid h-9 w-full shrink-0 grid-cols-2 p-1 sm:w-[320px]">
                         <TabsTrigger value="pending" className="text-xs">Pending requests</TabsTrigger>
-                        <TabsTrigger value="history" className="text-xs">Request history</TabsTrigger>
+                        <TabsTrigger value="history" className="text-xs">{isLeave ? 'All upcoming requests' : 'Request history'}</TabsTrigger>
                     </TabsList>
 
                     <div className="flex items-center justify-end gap-2">
@@ -313,7 +336,7 @@ export default function ApprovalsPage() {
                         <Button
                             variant="outline"
                             size="icon"
-                            onClick={() => { fetchRequests(); fetchStatusCounts(); }}
+                            onClick={() => setRefreshVersion(version => version + 1)}
                             disabled={isRefreshing}
                             className="h-9 w-9 shrink-0 shadow-none"
                             aria-label="Refresh approval requests"
@@ -339,66 +362,70 @@ export default function ApprovalsPage() {
                             />
                         </div>
 
-                        <Popover open={startPickerOpen} onOpenChange={setStartPickerOpen}>
-                            <PopoverTrigger asChild>
-                                <Button variant="outline" className="h-9 w-[140px] shrink-0 justify-start bg-background px-3 text-xs font-normal shadow-none" aria-label="From date">
-                                    <Calendar className="mr-2 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                                    <span className="truncate">{startDate ? format(startDate, 'MMM dd, yyyy') : 'From date'}</span>
-                                </Button>
-                            </PopoverTrigger>
-                            <PopoverContent className="w-auto p-0" align="end">
-                                <SpacedCalendar
-                                    initialFocus
-                                    mode="single"
-                                    selected={startDate}
-                                    defaultMonth={startDate || endDate}
-                                    onSelect={(date) => {
-                                        setStartDate(date);
-                                        if (date && endDate && date > endDate) setEndDate(undefined);
-                                        setCurrentPage(0);
-                                        setStartPickerOpen(false);
-                                    }}
-                                />
-                            </PopoverContent>
-                        </Popover>
+                        {!isLeave && (
+                            <>
+                                <Popover open={startPickerOpen} onOpenChange={setStartPickerOpen}>
+                                    <PopoverTrigger asChild>
+                                        <Button variant="outline" className="h-9 w-[140px] shrink-0 justify-start bg-background px-3 text-xs font-normal shadow-none" aria-label="From date">
+                                            <Calendar className="mr-2 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                            <span className="truncate">{startDate ? format(startDate, 'MMM dd, yyyy') : 'From date'}</span>
+                                        </Button>
+                                    </PopoverTrigger>
+                                    <PopoverContent className="w-auto p-0" align="end">
+                                        <SpacedCalendar
+                                            initialFocus
+                                            mode="single"
+                                            selected={startDate}
+                                            defaultMonth={startDate || endDate}
+                                            onSelect={(date) => {
+                                                setStartDate(date);
+                                                if (date && endDate && date > endDate) setEndDate(undefined);
+                                                setCurrentPage(0);
+                                                setStartPickerOpen(false);
+                                            }}
+                                        />
+                                    </PopoverContent>
+                                </Popover>
 
-                        <Popover open={endPickerOpen} onOpenChange={setEndPickerOpen}>
-                            <PopoverTrigger asChild>
-                                <Button variant="outline" className="h-9 w-[140px] shrink-0 justify-start bg-background px-3 text-xs font-normal shadow-none" aria-label="To date">
-                                    <Calendar className="mr-2 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                                    <span className="truncate">{endDate ? format(endDate, 'MMM dd, yyyy') : 'To date'}</span>
-                                </Button>
-                            </PopoverTrigger>
-                            <PopoverContent className="w-auto p-0" align="end">
-                                <SpacedCalendar
-                                    initialFocus
-                                    mode="single"
-                                    selected={endDate}
-                                    defaultMonth={endDate || startDate}
-                                    disabled={date => Boolean(startDate && date < startDate)}
-                                    onSelect={(date) => { setEndDate(date); setCurrentPage(0); setEndPickerOpen(false); }}
-                                />
-                            </PopoverContent>
-                        </Popover>
+                                <Popover open={endPickerOpen} onOpenChange={setEndPickerOpen}>
+                                    <PopoverTrigger asChild>
+                                        <Button variant="outline" className="h-9 w-[140px] shrink-0 justify-start bg-background px-3 text-xs font-normal shadow-none" aria-label="To date">
+                                            <Calendar className="mr-2 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                            <span className="truncate">{endDate ? format(endDate, 'MMM dd, yyyy') : 'To date'}</span>
+                                        </Button>
+                                    </PopoverTrigger>
+                                    <PopoverContent className="w-auto p-0" align="end">
+                                        <SpacedCalendar
+                                            initialFocus
+                                            mode="single"
+                                            selected={endDate}
+                                            defaultMonth={endDate || startDate}
+                                            disabled={date => Boolean(startDate && date < startDate)}
+                                            onSelect={(date) => { setEndDate(date); setCurrentPage(0); setEndPickerOpen(false); }}
+                                        />
+                                    </PopoverContent>
+                                </Popover>
 
-                        {(startDate || endDate) && (
-                            <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-9 px-2 text-xs"
-                                onClick={() => { setStartDate(undefined); setEndDate(undefined); setCurrentPage(0); }}
-                            >
-                                Clear dates
-                            </Button>
+                                {(startDate || endDate) && (
+                                    <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-9 px-2 text-xs"
+                                        onClick={() => { setStartDate(undefined); setEndDate(undefined); setCurrentPage(0); }}
+                                    >
+                                        Clear dates
+                                    </Button>
+                                )}
+                            </>
                         )}
 
                     </div>
                 )}
 
-                <DateRangeError fromDate={startDate} toDate={endDate} />
+                {!isLeave && <DateRangeError fromDate={startDate} toDate={endDate} />}
 
                 {error && (
-                    <div className="p-3 text-xs bg-destructive/10 border border-destructive/20 text-destructive rounded-lg flex items-center justify-between">
+                    <div role="alert" className="p-3 text-xs bg-destructive/10 border border-destructive/20 text-destructive rounded-lg flex items-center justify-between">
                         <span>{error}</span>
                         <Button size="sm" variant="ghost" onClick={fetchRequests} className="h-7 text-xs">Retry</Button>
                     </div>
@@ -409,20 +436,22 @@ export default function ApprovalsPage() {
                         <div className="hidden lg:grid grid-cols-12 gap-4 border-b bg-muted/30 px-5 py-2.5 text-[11px] font-medium text-muted-foreground">
                             <div className="col-span-4">Employee</div>
                             <div className="col-span-3">Request dates</div>
-                            <div className="col-span-2">Attendance</div>
+                            <div className="col-span-2">{isLeave ? 'Leave duration' : 'Attendance'}</div>
                             <div className="col-span-3 text-right">Actions</div>
                         </div>
 
                         <div className="divide-y divide-border">
-                            {processedRequests.length === 0 ? (
-                                <EmptyState activeTab={activeTab} />
+                            {isRefreshing ? (
+                                <p role="status" className="px-4 py-6 text-sm text-muted-foreground">Loading requests…</p>
+                            ) : processedRequests.length === 0 ? (
+                                <EmptyState activeTab={activeTab} isLeave={isLeave} />
                             ) : (
                                 processedRequests.map((req) => (
                                     <RequestRow
                                         key={req.id}
                                         req={req}
                                         saving={savingIds.includes(req.id)}
-                                        activeTab={activeTab}
+                                        isLeave={isLeave}
                                         approvalType={approvalType}
                                         setApprovalType={setApprovalType}
                                         handleAction={handleAction}
@@ -494,7 +523,7 @@ export default function ApprovalsPage() {
 interface RequestRowProps {
     saving: boolean;
     req: ProcessedApprovalRequest;
-    activeTab: string;
+    isLeave: boolean;
     approvalType: ApprovalTypeState;
     setApprovalType: React.Dispatch<React.SetStateAction<ApprovalTypeState>>;
     handleAction: (id: number, action: 'approved' | 'rejected') => Promise<void> | void;
@@ -505,14 +534,14 @@ interface RequestRowProps {
 function RequestRow({ 
     saving,
     req, 
-    activeTab, 
+    isLeave,
     approvalType, 
     setApprovalType, 
     handleAction, 
     formatDate,
     getInitials 
 }: RequestRowProps) {
-    const isPending = activeTab === 'pending';
+    const isPending = req.status?.toLowerCase() === 'pending';
     const currentType = approvalType[req.id] || (req.requestedStatus as ApprovalTypeValue) || 'full day';
 
     const rowClass = req.isDuplicate 
@@ -550,7 +579,7 @@ function RequestRow({
                             <div className="relative rounded-md border border-border/50 bg-muted/40 p-2 mt-1">
                                 <div className="flex gap-2 items-start">
                                     <MessageSquareText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                                    <p className="line-clamp-2 text-xs italic leading-relaxed text-foreground">
+                                    <p className={`min-w-0 break-words text-xs italic leading-relaxed text-foreground ${isLeave ? 'whitespace-pre-wrap' : 'line-clamp-2'}`}>
                                         <span aria-hidden="true">&ldquo;</span>
                                         {req.description}
                                         <span aria-hidden="true">&rdquo;</span>
@@ -567,7 +596,7 @@ function RequestRow({
                 <div>
                     <div className="flex w-fit items-center gap-2 rounded py-1 text-xs font-semibold text-foreground lg:w-full lg:py-0">
                         <Calendar className="h-3.5 w-3.5 text-primary" />
-                        Attendance: {formatDate(req.logDate)}
+                        {isLeave ? 'Leave date' : 'Attendance'}: {formatDate(req.logDate)}
                     </div>
                 </div>
                 <div>
@@ -580,7 +609,9 @@ function RequestRow({
 
             {/* 3. Type Selector */}
             <div className="col-span-2 flex w-full items-center">
-                {isPending ? (
+                {isLeave ? (
+                    <span className="text-xs capitalize text-muted-foreground">{req.requestedStatus || '—'}</span>
+                ) : isPending ? (
                     <div className="w-full">
                         <span className="text-xs text-muted-foreground uppercase tracking-wider font-semibold block mb-2 lg:hidden">Attendance Type</span>
                         <div className="flex w-full rounded-md bg-muted/60 p-1 lg:w-auto">
@@ -674,7 +705,7 @@ function StatusBadge({ status }: { status?: string }) {
     );
 }
 
-function EmptyState({ activeTab }: { activeTab: string }) {
+function EmptyState({ activeTab, isLeave }: { activeTab: string; isLeave: boolean }) {
     return (
         <div className="flex w-full flex-col items-center justify-center px-4 py-16 text-center">
             <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-muted/50">
@@ -684,10 +715,10 @@ function EmptyState({ activeTab }: { activeTab: string }) {
                 }
             </div>
             <h3 className="text-base font-semibold text-foreground">
-                {activeTab === 'pending' ? "All caught up!" : "No records found"}
+                {isLeave ? (activeTab === 'pending' ? 'No pending upcoming leave requests' : 'No upcoming leave requests') : (activeTab === 'pending' ? 'All caught up!' : 'No records found')}
             </h3>
             <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-                {activeTab === 'pending' 
+                {isLeave ? 'Upcoming leave starts tomorrow in India time.' : activeTab === 'pending'
                     ? "There are no pending requests requiring your attention right now." 
                     : "Try adjusting your search filters to find past requests."}
             </p>

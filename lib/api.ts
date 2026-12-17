@@ -39,12 +39,15 @@ export interface AttendanceRequestPageResponse {
   empty: boolean;
 }
 
+export type ApprovalRequestType = 'ATTENDANCE' | 'LEAVE';
+
 export interface ApprovalRequest {
   id: number;
   employeeId: number;
   employeeName: string;
   requestDate: string;
-  requestedStatus: string;
+  requestType?: ApprovalRequestType;
+  requestedStatus: string | null;
   description?: string | null;
   logDate: string;
   actionDate: string | null;
@@ -2807,9 +2810,11 @@ export class API {
 
   async getAttendanceRequestsByFiltersPaginated(
     filters: {
+      requestType?: ApprovalRequestType;
       status?: string;
       startDate?: string;
       endDate?: string;
+      logDateFrom?: string;
       employeeName?: string;
     },
     page: number = 0, 
@@ -2818,9 +2823,11 @@ export class API {
     sortDir: string = 'desc'
   ): Promise<AttendanceRequestPageResponse> {
     const params = new URLSearchParams();
+    if (filters.requestType) params.append('requestType', filters.requestType);
     if (filters.status) params.append('status', filters.status);
     if (filters.startDate) params.append('startDate', filters.startDate);
     if (filters.endDate) params.append('endDate', filters.endDate);
+    if (filters.logDateFrom) params.append('logDateFrom', filters.logDateFrom);
     if (filters.employeeName) params.append('employeeName', filters.employeeName);
     params.append('page', page.toString());
     params.append('size', size.toString());
