@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { API } from '../lib/api.ts';
 import { getUpcomingLeaveStartDate } from '../lib/approval-dates.ts';
+import { approvalStatusParams } from '../lib/approval-requests.ts';
 
 test('approval filters use the requested paginated endpoint and parameters', async t => {
   t.mock.method(console, 'log', () => {});
@@ -60,4 +61,13 @@ test('upcoming leave uses the log date filter and attendance uses its own reques
   assert.equal(pending.get('page'), '1');
   assert.equal(attendance.get('requestType'), 'ATTENDANCE');
   assert.equal(attendance.has('logDateFrom'), false);
+});
+
+test('leave decisions leave the required attendance field blank even for half-day leave', () => {
+  for (const status of ['approved', 'rejected']) {
+    const params = approvalStatusParams(83, status, 'LEAVE', 'half day');
+    assert.deepEqual(Object.fromEntries(params), { id: '83', status, attendance: '' });
+  }
+  assert.equal(approvalStatusParams(84, 'approved', 'ATTENDANCE', 'half day').get('attendance'), 'half day');
+  assert.equal(approvalStatusParams(84, 'approved', 'ATTENDANCE', null).get('attendance'), 'full day');
 });

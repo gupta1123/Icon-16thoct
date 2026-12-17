@@ -8,7 +8,6 @@ import {
     Calendar, 
     Clock, 
     AlertTriangle, 
-    Briefcase, 
     RefreshCw,
     CheckCircle2,
     XCircle,
@@ -18,6 +17,7 @@ import {
 import { useAuth } from '@/components/auth-provider';
 import { apiService, API_BASE_URL, type ApprovalRequest, type ApprovalRequestType } from '@/lib/api';
 import { getUpcomingLeaveStartDate } from '@/lib/approval-dates';
+import { approvalStatusParams } from '@/lib/approval-requests';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -204,13 +204,14 @@ export default function ApprovalsPage() {
         
         const currentReq = requests.find(r => r.id === id);
         if (!currentReq || currentReq.status?.toLowerCase() !== 'pending') return;
-        const type = approvalType[id] || currentReq.requestedStatus || 'full day';
+        const currentRequestType = currentReq.requestType ?? requestType;
+        const params = approvalStatusParams(id, action, currentRequestType, approvalType[id] || currentReq.requestedStatus);
         
         setSavingIds(prev => [...prev, id]);
 
         try {
             const response = await fetch(
-                `${API_BASE_URL}/request/updateStatus?id=${id}&status=${action}&attendance=${encodeURIComponent(type)}`,
+                `${API_BASE_URL}/request/updateStatus?${params}`,
                 {
                     method: 'PUT',
                     headers: {
@@ -222,7 +223,7 @@ export default function ApprovalsPage() {
             if (!response.ok) {
                 const failure = await response.json().catch(() => null);
                 const detail = typeof failure?.message === 'string' ? failure.message : '';
-                if (!isLeave && response.status === 404 && /log not found/i.test(detail)) {
+                if (currentRequestType === 'ATTENDANCE' && response.status === 404 && /log not found/i.test(detail)) {
                     throw new Error('No attendance log exists for this date. An administrator needs to resolve the missing log before approval.');
                 }
                 throw new Error(`Unable to update request (HTTP ${response.status}).${detail ? ` ${detail}` : ''}`);
@@ -570,19 +571,12 @@ function RequestRow({
                                 </Badge>
                             )}
                         </div>
-                        <div className="mb-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                            <Briefcase className="h-3 w-3" />
-                            <span>ID: {req.employeeId}</span>
-                        </div>
-                        
                         {req.description && (
                             <div className="relative rounded-md border border-border/50 bg-muted/40 p-2 mt-1">
                                 <div className="flex gap-2 items-start">
                                     <MessageSquareText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                                     <p className={`min-w-0 break-words text-xs italic leading-relaxed text-foreground ${isLeave ? 'whitespace-pre-wrap' : 'line-clamp-2'}`}>
-                                        <span aria-hidden="true">&ldquo;</span>
-                                        {req.description}
-                                        <span aria-hidden="true">&rdquo;</span>
+                                        {`“${req.description}”`}
                                     </p>
                                 </div>
                             </div>
