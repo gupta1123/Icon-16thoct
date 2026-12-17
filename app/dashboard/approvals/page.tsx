@@ -221,8 +221,11 @@ export default function ApprovalsPage() {
                 }
             );
             if (!response.ok) {
-                const failure = await response.json().catch(() => null);
-                const detail = typeof failure?.message === 'string' ? failure.message : '';
+                const isPlainText = response.headers.get('content-type')?.startsWith('text/plain');
+                const failure = isPlainText
+                    ? { message: await response.text() }
+                    : await response.json().catch(() => null);
+                const detail = typeof failure?.message === 'string' ? failure.message.trim().slice(0, 300) : '';
                 if (currentRequestType === 'ATTENDANCE' && response.status === 404 && /log not found/i.test(detail)) {
                     throw new Error('No attendance log exists for this date. An administrator needs to resolve the missing log before approval.');
                 }

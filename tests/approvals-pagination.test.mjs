@@ -63,10 +63,11 @@ test('upcoming leave uses the log date filter and attendance uses its own reques
   assert.equal(attendance.has('logDateFrom'), false);
 });
 
-test('leave decisions leave the required attendance field blank even for half-day leave', () => {
+test('leave decisions send only id and status even for half-day leave', () => {
   for (const status of ['approved', 'rejected']) {
     const params = approvalStatusParams(83, status, 'LEAVE', 'half day');
-    assert.deepEqual(Object.fromEntries(params), { id: '83', status, attendance: '' });
+    assert.equal(params.toString(), `id=83&status=${status}`);
+    assert.equal(approvalStatusParams(83, status, 'LEAVE').has('attendance'), false);
   }
   assert.equal(approvalStatusParams(84, 'approved', 'ATTENDANCE', 'half day').get('attendance'), 'half day');
   assert.equal(approvalStatusParams(84, 'approved', 'ATTENDANCE', null).get('attendance'), 'full day');
